@@ -722,7 +722,7 @@ $('btnConfirmar').onclick = async () => {
       : 'req_' + Date.now() + '_' + Math.random().toString(16).slice(2);
     const requestId = 'pc_' + azar;
 
-    /* Solo metadatos: el PNG no viaja por postMessage y no se simula ningún guardado. */
+    /* El PNG viaja como Blob al formulario de Shopify para adjuntarse al artículo del pedido. */
     const payload = {
       type: 'playcase-design-confirmed',
       version: 1,
@@ -737,6 +737,7 @@ $('btnConfirmar').onclick = async () => {
         size: blob.size,
         width: canvas.width,
         height: canvas.height,
+        blob,
       },
     };
 
