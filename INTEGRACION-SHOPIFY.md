@@ -1,9 +1,14 @@
-# PLAYCASE · integración con Shopify (guardado en Drive)
+# PLAYCASE · integración con Shopify (Drive después del pago)
 
-El cliente genera un PNG y el iframe lo envía por HTTPS a `/api/designs`. El backend guarda el
-archivo en Google Drive y solo entonces envía al tema `saved: true` y un `designId` real. El tema
-lo asocia a la línea del carrito mediante `_playcase_design_id`; Shopify conserva esa propiedad en
-la línea del pedido. Printify y el procesamiento automático del pedido siguen fuera de esta fase.
+El cliente genera un PNG y el iframe lo envía por HTTPS a `/api/designs`. Con
+`PLAYCASE_SAVE_AFTER_PAYMENT=true`, el backend conserva una copia privada temporal en Vercel Blob
+(30 días) y devuelve el `requestId` para asociarlo a la línea del carrito. Shopify conserva la
+propiedad `_playcase_design_id` en la línea del pedido. Al recibir `orders/paid`,
+`/api/shopify-orders-paid` verifica la firma de Shopify, copia el PNG a Drive con el nombre
+`Pedido 1001.png` y borra la copia temporal. Si un pedido contiene varios diseños, usa
+`Pedido 1001 - 1.png`, `Pedido 1001 - 2.png`, etc. Los diseños sin compra caducan en Vercel y no
+aparecen en Drive. Con la variable desactivada, se mantiene el flujo anterior de guardado directo
+en Drive al confirmar el diseño.
 
 ## 1. URLs
 
@@ -44,6 +49,12 @@ cuenta y tu tienda.
 | `PLAYCASE_DRIVE_CLIENT_SECRET` | Secreto OAuth de Google, solo servidor. |
 | `PLAYCASE_DRIVE_REFRESH_TOKEN` | Refresh token con permiso de escritura en Drive, solo servidor. |
 | `PLAYCASE_DRIVE_DESIGNS_FOLDER_ID` | ID de la carpeta privada PLAYCASE — DISEÑOS. |
+| `PLAYCASE_SAVE_AFTER_PAYMENT` | Pon `true` para staging privado y guardado en Drive solo tras el pago. |
+| `SHOPIFY_WEBHOOK_SECRET` | Clave de firma que Shopify muestra en **Configuración → Notificaciones → Webhooks**. Solo servidor. |
+
+Para staging hace falta crear un almacén **privado** de Vercel Blob y conectarlo al proyecto de
+Vercel. Al conectarlo, selecciona que se añada `BLOB_READ_WRITE_TOKEN` como variable de entorno;
+queda guardado como secreto en Vercel. No pegues ese token en el código ni en GitHub.
 
 Ejemplo de formato (no son valores reales):
 
@@ -102,10 +113,15 @@ Reglas importantes:
 
 - El iframe sube el PNG a `/api/designs`; el servidor valida el origen, el tipo, las dimensiones,
   el tamaño (máximo 4 MB) y limita las solicitudes por IP.
-- El backend obtiene un token OAuth con el refresh token de Google, sube el PNG en una llamada
-  multipart y crea el archivo en la carpeta configurada, que permanece privada.
-- `designId` es el ID del archivo que Drive devolvió. El servidor reutiliza el mismo archivo si
-  recibe de nuevo el mismo `requestId`, para evitar duplicados por reintentos.
+- Con `PLAYCASE_SAVE_AFTER_PAYMENT=true`, el PNG y sus datos de canción se guardan en Vercel Blob
+  privado con caducidad automática a los 30 días. `designId` es entonces el `requestId`, que Shopify
+  conserva en la línea del pedido; el archivo todavía no se sube a Drive.
+- El webhook solo procesa el evento `orders/paid`, valida `X-Shopify-Hmac-SHA256` sobre el cuerpo
+  original y usa el ID de pedido más el `requestId` para no crear duplicados ante reintentos.
+- Tras copiar el PNG a la carpeta privada de Drive, borra la copia temporal. Un pedido pagado sin
+  un diseño temporal coincidente genera un error para que Shopify vuelva a intentarlo y quede
+  visible en las entregas fallidas.
+- Con la variable desactivada, `designId` sigue siendo el ID de Drive y se guarda al confirmar.
 - `requestId` identifica la solicitud de generación; no es el ID del pedido de Shopify.
 
 ## 4. Snippet para el tema (no aplicar todavía)
@@ -207,5 +223,7 @@ npm.cmd start
 2. Añadir el origen exacto del dominio Shopify (myshopify y el dominio personalizado cuando se compre) a `PLAYCASE_ALLOWED_ORIGINS`.
 3. Actualizar `generator_url` en la copia privada del tema a la URL Vercel Preview de la rama que implemente el guardado.
 4. Probar guardado real y una compra de prueba en entorno seguro; verificar que `_playcase_design_id` aparece en la línea del pedido y que el PNG existe en Drive.
-5. Registrar el webhook de Shopify para anotar el número de pedido en Drive si se requiere ese dato adicional; Printify y fabricación siguen pendientes.
-6. Valorar un almacén compartido (KV/Upstash) para que el rate limiting sea global.
+5. Para activar el guardado tras pago: conectar un almacén Vercel Blob privado en Preview; añadir `PLAYCASE_SAVE_AFTER_PAYMENT=true`; crear un webhook **Order payment** en **Configuración → Notificaciones → Webhooks**, formato JSON y URL `https://TU-GENERADOR.vercel.app/api/shopify-orders-paid`; copiar la clave de firma que muestra Shopify a `SHOPIFY_WEBHOOK_SECRET`; guardar y redeplegar. Repetir la configuración para Production cuando se vaya a lanzar el generador de producción.
+6. En Shopify, probar una compra de prueba pagada y comprobar que el PNG aparece como `Pedido <número>.png` en la carpeta configurada y que el diseño temporal desaparece. Una simple confirmación o añadir al carrito no crea el archivo final en Drive.
+7. Printify y fabricación siguen pendientes de su propio flujo.
+8. Valorar un almacén compartido (KV/Upstash) para que el rate limiting sea global.

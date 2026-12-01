@@ -9,7 +9,7 @@ Generador de diseños de fundas musicales. Tiene un **modo cliente** (para la ti
 |---|---|
 | `index.html` | La herramienta (funciona igual en local y en la web) |
 | `servidor.js` + `Iniciar Playcase.bat` | Versión local (solo tu PC) |
-| `api/search.js`, `api/resolve.js`, `api/img.js`, `api/designs.js` | Funciones para la versión web (Vercel), incluida la subida privada a Drive |
+| `api/search.js`, `api/resolve.js`, `api/img.js`, `api/designs.js`, `api/shopify-orders-paid.js` | Funciones para Vercel: staging privado y guardado en Drive al recibir el pago de Shopify |
 | `api/config.js` | Configuración pública del generador (sin secretos) |
 | `api/admin/` | Login, comprobación de sesión y logout del administrador |
 | `lib-covers.js` | Lógica compartida de búsqueda (iTunes + Deezer + resolución por URL) |
@@ -39,7 +39,7 @@ Generador de diseños de fundas musicales. Tiene un **modo cliente** (para la ti
 5. Para actualizar la herramienta: vuelve a desplegar la carpeta con los cambios.
 
 
-> Los PNG se guardan en Google Drive cuando las variables OAuth están configuradas. La línea del pedido Shopify guarda el `designId`; la automatización de fabricación todavía requiere su propio webhook/flujo.
+> Para guardar los PNG en Drive solo después del pago, conecta un Vercel Blob privado, configura `PLAYCASE_SAVE_AFTER_PAYMENT=true` y registra el webhook `orders/paid` de Shopify en `/api/shopify-orders-paid`. Sin esa opción, el generador conserva el guardado directo actual al confirmar.
 
 ## Opción B · Solo en local (un PC)
 

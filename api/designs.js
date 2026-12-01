@@ -9,10 +9,83 @@ const crypto = require('crypto');
 
 const METHODS = ['POST', 'OPTIONS'];
 const MAX_DESIGN_BYTES = 4 * 1024 * 1024;
+const PENDING_TTL_DAYS = 30;
 const REQUEST_ID_RE = /^pc_[A-Za-z0-9_-]{8,80}$/;
 let cachedAccessToken = '';
 let cachedAccessTokenUntil = 0;
 let tokenPromise = null;
+let blobSdkPromise = null;
+
+function saveAfterPaymentEnabled() {
+  return String(process.env.PLAYCASE_SAVE_AFTER_PAYMENT || '').trim().toLowerCase() === 'true';
+}
+
+async function getBlobSdk() {
+  if (!blobSdkPromise) blobSdkPromise = import('@vercel/blob');
+  return blobSdkPromise;
+}
+
+function pendingPath(requestId) {
+  if (!REQUEST_ID_RE.test(String(requestId || ''))) {
+    throw new HttpError(400, 'La referencia del diseño no es válida.');
+  }
+  return 'pending-designs/' + requestId + '.png';
+}
+
+async function savePendingDesign(meta, png) {
+  if (!process.env.BLOB_READ_WRITE_TOKEN) {
+    throw new HttpError(503, 'El almacenamiento privado temporal aún no está configurado.');
+  }
+  try {
+    const { put } = await getBlobSdk();
+    const common = {
+      access: 'private',
+      addRandomSuffix: false,
+      allowOverwrite: true,
+      ttlDays: PENDING_TTL_DAYS,
+    };
+    await put(pendingPath(meta.requestId), png, { ...common, contentType: 'image/png' });
+    await put(pendingPath(meta.requestId).replace(/\.png$/, '.json'), Buffer.from(JSON.stringify(meta)), {
+      ...common,
+      contentType: 'application/json',
+    });
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    throw new HttpError(502, 'No se pudo guardar temporalmente el diseño. Inténtalo de nuevo.');
+  }
+}
+
+async function getPendingDesign(requestId) {
+  try {
+    const { get } = await getBlobSdk();
+    const [imageResult, metadataResult] = await Promise.all([
+      get(pendingPath(requestId), { access: 'private', useCache: false }),
+      get(pendingPath(requestId).replace(/\.png$/, '.json'), { access: 'private', useCache: false }),
+    ]);
+    if (!imageResult || imageResult.statusCode !== 200 || !imageResult.stream ||
+        !metadataResult || metadataResult.statusCode !== 200 || !metadataResult.stream) return null;
+    const [imageBuffer, metadataBuffer] = await Promise.all([
+      new Response(imageResult.stream).arrayBuffer(),
+      new Response(metadataResult.stream).arrayBuffer(),
+    ]);
+    const meta = JSON.parse(Buffer.from(metadataBuffer).toString('utf8'));
+    if (!meta || meta.requestId !== requestId) return null;
+    return { png: Buffer.from(imageBuffer), meta };
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    throw new HttpError(502, 'No se pudo recuperar el diseño temporal.');
+  }
+}
+
+async function deletePendingDesign(requestId) {
+  try {
+    const { del } = await getBlobSdk();
+    await del([pendingPath(requestId), pendingPath(requestId).replace(/\.png$/, '.json')]);
+  } catch (error) {
+    // The automatic 30-day expiration is a backstop if immediate deletion fails.
+    console.error('PLAYCASE: no se pudo borrar el diseño temporal', requestId);
+  }
+}
 
 function driveConfig() {
   const clientId = String(process.env.PLAYCASE_DRIVE_CLIENT_ID || '').trim();
@@ -123,8 +196,14 @@ async function getAccessToken(config, fetchImpl = fetch) {
   }
 }
 
-function driveQueryUrl(folderId, requestId) {
-  const query = "'" + folderId + "' in parents and appProperties has { key='playcaseRequestId' and value='" + requestId + "' } and trashed=false";
+function driveQueryUrl(folderId, requestId, orderId) {
+  const clauses = [
+    "'" + folderId + "' in parents",
+    "appProperties has { key='playcaseRequestId' and value='" + requestId + "' }",
+  ];
+  if (orderId) clauses.push("appProperties has { key='playcaseOrderId' and value='" + orderId + "' }");
+  clauses.push('trashed=false');
+  const query = clauses.join(' and ');
   const url = new URL('https://www.googleapis.com/drive/v3/files');
   url.searchParams.set('q', query);
   url.searchParams.set('pageSize', '1');
@@ -134,8 +213,8 @@ function driveQueryUrl(folderId, requestId) {
   return url;
 }
 
-async function existingFile(accessToken, config, requestId, fetchImpl = fetch) {
-  const response = await fetchImpl(driveQueryUrl(config.folderId, requestId), {
+async function existingFile(accessToken, config, requestId, fetchImpl = fetch, orderId = '') {
+  const response = await fetchImpl(driveQueryUrl(config.folderId, requestId, orderId), {
     headers: { Authorization: 'Bearer ' + accessToken },
     signal: AbortSignal.timeout(10000),
   });
@@ -144,9 +223,10 @@ async function existingFile(accessToken, config, requestId, fetchImpl = fetch) {
   return Array.isArray(data.files) ? data.files[0] || null : null;
 }
 
-function fileMetadata(config, meta, image, png) {
+function fileMetadata(config, meta, image, png, order = null) {
   const description = [
     'PLAYCASE diseño ' + meta.requestId,
+    ...(order ? ['Pedido Shopify: ' + order.number, 'ID interno del pedido: ' + order.id] : []),
     'Artista: ' + (meta.artist || 'sin especificar'),
     'Canción: ' + (meta.song || 'sin especificar'),
     'Minuto: ' + (meta.minute || 'sin especificar'),
@@ -155,22 +235,25 @@ function fileMetadata(config, meta, image, png) {
   ].join('\n');
 
   return {
-    name: 'playcase-' + meta.requestId + '.png',
+    name: order ? order.fileName : 'playcase-' + meta.requestId + '.png',
     mimeType: 'image/png',
     parents: [config.folderId],
     description,
-    appProperties: { playcaseRequestId: meta.requestId },
+    appProperties: {
+      playcaseRequestId: meta.requestId,
+      ...(order ? { playcaseOrderId: order.id } : {}),
+    },
   };
 }
 
-async function uploadToDrive(meta, image, png, fetchImpl = fetch) {
+async function uploadToDrive(meta, image, png, fetchImpl = fetch, order = null) {
   const config = driveConfig();
   const accessToken = await getAccessToken(config, fetchImpl);
-  const existing = await existingFile(accessToken, config, meta.requestId, fetchImpl);
+  const existing = await existingFile(accessToken, config, meta.requestId, fetchImpl, order && order.id);
   if (existing && typeof existing.id === 'string') return existing;
 
   const boundary = 'playcase_' + crypto.randomBytes(16).toString('hex');
-  const metadata = fileMetadata(config, meta, image, png);
+  const metadata = fileMetadata(config, meta, image, png, order);
   const body = Buffer.concat([
     Buffer.from('--' + boundary + '\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n' + JSON.stringify(metadata) + '\r\n--' + boundary + '\r\nContent-Type: image/png\r\n\r\n'),
     png,
@@ -221,11 +304,13 @@ async function handler(req, res) {
     const png = await readBody(req);
     if (!png.length) throw new HttpError(400, 'No se recibió ningún PNG.');
     const image = readPng(req, png);
-    const file = await uploadToDrive(meta, image, png);
+    const file = saveAfterPaymentEnabled()
+      ? await savePendingDesign(meta, png)
+      : await uploadToDrive(meta, image, png);
     sendJson(res, 200, {
       saved: true,
       requestId: meta.requestId,
-      designId: file.id,
+      designId: saveAfterPaymentEnabled() ? meta.requestId : file.id,
       image: { mimeType: 'image/png', size: png.length, width: image.width, height: image.height },
     });
   } catch (error) {
@@ -234,5 +319,14 @@ async function handler(req, res) {
 }
 
 handler.config = { api: { bodyParser: false } };
+handler._playcase = {
+  readPng,
+  driveConfig,
+  getAccessToken,
+  existingFile,
+  uploadToDrive,
+  getPendingDesign,
+  deletePendingDesign,
+};
 handler._test = { readBody, readMetadata, readPng, driveConfig, fileMetadata, driveQueryUrl, getAccessToken, existingFile, uploadToDrive, resetTokenCache() { cachedAccessToken = ''; cachedAccessTokenUntil = 0; tokenPromise = null; } };
 module.exports = handler;
