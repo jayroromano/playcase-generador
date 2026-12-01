@@ -1,8 +1,9 @@
-# PLAYCASE · integración con Shopify (Fase 1)
+# PLAYCASE · integración con Shopify (guardado en Drive)
 
-Esta fase deja el generador listo para usarse desde la tienda, pero **todavía no guarda diseños**
-ni se conecta a Printify. El botón «Confirmar mi diseño» genera el PNG y envía metadatos al padre
-para demostrar que la comunicación funciona.
+El cliente genera un PNG y el iframe lo envía por HTTPS a `/api/designs`. El backend guarda el
+archivo en Google Drive y solo entonces envía al tema `saved: true` y un `designId` real. El tema
+lo asocia a la línea del carrito mediante `_playcase_design_id`; Shopify conserva esa propiedad en
+la línea del pedido. Printify y el procesamiento automático del pedido siguen fuera de esta fase.
 
 ## 1. URLs
 
@@ -39,6 +40,10 @@ cuenta y tu tienda.
 | `PLAYCASE_SESSION_SECRET` | **Obligatorio en producción.** Secreto propio para firmar la cookie de sesión: mínimo 32 caracteres y distinto de `ADMIN_KEY`. Si falta, es corto o coincide con la clave, el panel admin queda deshabilitado (login `503`). En local es opcional: si no se define, se usa la clave. |
 | `SPOTIFY_CLIENT_ID` | Opcional, solo servidor, para resolver enlaces de Spotify. |
 | `SPOTIFY_CLIENT_SECRET` | Opcional, solo servidor. Nunca se envía al navegador. |
+| `PLAYCASE_DRIVE_CLIENT_ID` | ID de cliente OAuth de Google, solo servidor. |
+| `PLAYCASE_DRIVE_CLIENT_SECRET` | Secreto OAuth de Google, solo servidor. |
+| `PLAYCASE_DRIVE_REFRESH_TOKEN` | Refresh token con permiso de escritura en Drive, solo servidor. |
+| `PLAYCASE_DRIVE_DESIGNS_FOLDER_ID` | ID de la carpeta privada PLAYCASE — DISEÑOS. |
 
 Ejemplo de formato (no son valores reales):
 
@@ -83,8 +88,9 @@ Ejemplo real de confirmación:
   "type": "playcase-design-confirmed",
   "version": 1,
   "status": "generated",
-  "saved": false,
+  "saved": true,
   "requestId": "pc_8f1c…",
+  "designId": "ID_real_del_archivo_en_Drive",
   "song": "LA GRACIOSA",
   "artist": "Quevedo & Elvis Crespo",
   "minute": "0:42",
@@ -94,11 +100,13 @@ Ejemplo real de confirmación:
 
 Reglas importantes:
 
-- `saved: false` es intencionado: **no hay guardado persistente todavía**.
-- El PNG **no viaja por `postMessage`**. Se queda en el iframe como
-  `window.playcaseLastDesign.blob` para poder comprobarlo desde la consola.
-- No se inventan identificadores de pedido ni de diseño guardado; `requestId` solo identifica
-  esta generación concreta.
+- El iframe sube el PNG a `/api/designs`; el servidor valida el origen, el tipo, las dimensiones,
+  el tamaño (máximo 4 MB) y limita las solicitudes por IP.
+- El backend obtiene un token OAuth con el refresh token de Google, sube el PNG en una llamada
+  multipart y crea el archivo en la carpeta configurada, que permanece privada.
+- `designId` es el ID del archivo que Drive devolvió. El servidor reutiliza el mismo archivo si
+  recibe de nuevo el mismo `requestId`, para evitar duplicados por reintentos.
+- `requestId` identifica la solicitud de generación; no es el ID del pedido de Shopify.
 
 ## 4. Snippet para el tema (no aplicar todavía)
 
@@ -132,8 +140,8 @@ sustituye `https://TU-GENERADOR.vercel.app` y el `id` del iframe por los de tu t
         send('playcase:init');
       }
 
-      if (data.type === 'playcase-design-confirmed' && data.saved === false) {
-        console.log('Diseño generado (sin guardar)', data.requestId, data.image);
+      if (data.type === 'playcase-design-confirmed' && data.saved === true && data.designId) {
+        console.log('Diseño guardado en Drive', data.designId, data.image);
       }
     });
 
@@ -166,7 +174,9 @@ Si el tema usa una Content-Security-Policy estricta, añade el dominio del gener
   sin seguir redirecciones, máximo 8 MB, tipo real verificado por magic bytes (JPEG/PNG/WebP).
 - Errores públicos genéricos; el detalle queda solo en el log del servidor.
 - `/api/config` solo devuelve `publicApi`, `requiresKey`, `adminAuth`, `allowedOrigins` y `version`.
-- El PNG no se envía en base64 ni se simula un guardado.
+- El PNG se envía como `image/png` a `/api/designs`; los secretos de Google nunca llegan al navegador.
+- El tema solo habilita la compra tras recibir `saved: true` y el `designId` devuelto por Drive.
+- Shopify guarda el `designId` como propiedad oculta de la línea del producto y lo conserva en el pedido.
 
 ### Limitaciones del rate limiting en Vercel
 
@@ -189,12 +199,13 @@ npm.cmd start
   se ve la pantalla de acceso.
 - Comunicación: abre `http://localhost:4173/parent-demo`, pulsa «Enviar playcase:init»,
   «Enviar playcase:ping» y, dentro del iframe, «Confirmar mi diseño». La página del padre debe
-  mostrar `playcase:ready`, `playcase:pong` y `playcase-design-confirmed` con `saved: false`.
+  mostrar `playcase:ready`, `playcase:pong` y `playcase-design-confirmed` con `saved: true` y `designId`.
 
 ## 7. Pendientes para fases siguientes
 
-1. Configurar las variables reales en Vercel (orígenes exactos de la tienda y `ADMIN_KEY`).
-2. Aplicar el snippet en una copia del tema y probar el iframe dentro de Shopify.
-3. Guardado persistente del diseño y del pedido (todavía no implementado).
-4. Conexión con Printify y flujo de producción (fuera de esta fase).
-5. Valorar un almacén compartido (KV/Upstash) para que el rate limiting sea global.
+1. Configurar las variables de entorno de Drive en Vercel Preview y comprobar que los IDs de carpeta y OAuth son correctos.
+2. Añadir el origen exacto del dominio Shopify (myshopify y el dominio personalizado cuando se compre) a `PLAYCASE_ALLOWED_ORIGINS`.
+3. Actualizar `generator_url` en la copia privada del tema a la URL Vercel Preview de la rama que implemente el guardado.
+4. Probar guardado real y una compra de prueba en entorno seguro; verificar que `_playcase_design_id` aparece en la línea del pedido y que el PNG existe en Drive.
+5. Registrar el webhook de Shopify para anotar el número de pedido en Drive si se requiere ese dato adicional; Printify y fabricación siguen pendientes.
+6. Valorar un almacén compartido (KV/Upstash) para que el rate limiting sea global.

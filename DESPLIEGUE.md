@@ -9,7 +9,7 @@ Generador de diseños de fundas musicales. Tiene un **modo cliente** (para la ti
 |---|---|
 | `index.html` | La herramienta (funciona igual en local y en la web) |
 | `servidor.js` + `Iniciar Playcase.bat` | Versión local (solo tu PC) |
-| `api/search.js`, `api/resolve.js`, `api/img.js` | Funciones para la versión web (Vercel) |
+| `api/search.js`, `api/resolve.js`, `api/img.js`, `api/designs.js` | Funciones para la versión web (Vercel), incluida la subida privada a Drive |
 | `api/config.js` | Configuración pública del generador (sin secretos) |
 | `api/admin/` | Login, comprobación de sesión y logout del administrador |
 | `lib-covers.js` | Lógica compartida de búsqueda (iTunes + Deezer + resolución por URL) |
@@ -29,6 +29,7 @@ Generador de diseños de fundas musicales. Tiene un **modo cliente** (para la ti
      (ejemplo de formato: `https://mi-tienda.myshopify.com,https://www.mi-dominio.com`).
    - `ADMIN_KEY` = clave larga y aleatoria para entrar en el panel de administración. Si no la
      defines, se usa `ACCESS_KEY`. Sin ninguna de las dos, el panel admin queda deshabilitado.
+   - `PLAYCASE_DRIVE_CLIENT_ID`, `PLAYCASE_DRIVE_CLIENT_SECRET`, `PLAYCASE_DRIVE_REFRESH_TOKEN` y `PLAYCASE_DRIVE_DESIGNS_FOLDER_ID` = acceso server-side a Google Drive. No las pongas en el frontend ni en GitHub. El límite de PNG es 4 MB.
    - `PLAYCASE_SESSION_SECRET` = **obligatorio en producción**: secreto largo (mínimo 32
      caracteres) y distinto de `ADMIN_KEY`, para firmar la cookie de sesión. Si falta, es corto o
      coincide con la clave, el login admin responde `503` y no se habilitan sesiones.
@@ -37,8 +38,8 @@ Generador de diseños de fundas musicales. Tiene un **modo cliente** (para la ti
    que usáis tú y tu socio desde cualquier navegador (también móvil).
 5. Para actualizar la herramienta: vuelve a desplegar la carpeta con los cambios.
 
-> La web no guarda nada en el servidor: los PNG se generan en el navegador de cada uno.
-> El historial de pedidos sigue en Shopify + vuestra hoja de producción.
+
+> Los PNG se guardan en Google Drive cuando las variables OAuth están configuradas. La línea del pedido Shopify guarda el `designId`; la automatización de fabricación todavía requiere su propio webhook/flujo.
 
 ## Opción B · Solo en local (un PC)
 

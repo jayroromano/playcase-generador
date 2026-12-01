@@ -14,6 +14,7 @@ const routes = {
   '/api/search': require('./api/search'),
   '/api/resolve': require('./api/resolve'),
   '/api/img': require('./api/img'),
+  '/api/designs': require('./api/designs'),
   '/api/admin/login': require('./api/admin/login'),
   '/api/admin/session': require('./api/admin/session'),
   '/api/admin/logout': require('./api/admin/logout'),

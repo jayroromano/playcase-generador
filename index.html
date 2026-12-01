@@ -722,13 +722,37 @@ $('btnConfirmar').onclick = async () => {
       : 'req_' + Date.now() + '_' + Math.random().toString(16).slice(2);
     const requestId = 'pc_' + azar;
 
-    /* El PNG viaja como Blob al formulario de Shopify para adjuntarse al artículo del pedido. */
+    boton.textContent = 'Guardando en Google Drive…';
+    $('spStatus').className = '';
+    $('spStatus').textContent = 'Guardando diseño…';
+
+    const response = await fetch('/api/designs', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'image/png',
+        'X-Playcase-Request-Id': requestId,
+        'X-Playcase-Song': encodeURIComponent($('title').value.trim()),
+        'X-Playcase-Artist': encodeURIComponent($('artist').value.trim()),
+        'X-Playcase-Minute': encodeURIComponent($('t1').value.trim()),
+      },
+      body: blob,
+    });
+    const saved = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(saved.error || 'No se pudo guardar el diseño.');
+
+    if (saved.saved !== true || saved.requestId !== requestId ||
+        typeof saved.designId !== 'string' || !/^[A-Za-z0-9_-]{10,200}$/.test(saved.designId)) {
+      throw new Error('Google Drive no confirmó un identificador válido.');
+    }
+
     const payload = {
       type: 'playcase-design-confirmed',
       version: 1,
       status: 'generated',
-      saved: false,
+      saved: true,
       requestId,
+      designId: saved.designId,
       song: $('title').value.trim(),
       artist: $('artist').value.trim(),
       minute: $('t1').value.trim(),
@@ -737,29 +761,27 @@ $('btnConfirmar').onclick = async () => {
         size: blob.size,
         width: canvas.width,
         height: canvas.height,
-        blob,
       },
     };
 
-    /* El PNG queda en memoria de esta pestaña para poder comprobarlo desde la consola. */
     window.playcaseLastDesign = { blob, payload };
-    console.log('PLAYCASE: diseño generado', payload);
+    console.log('PLAYCASE: diseño guardado', { requestId, designId: saved.designId });
 
     if (enviarAlPadre(payload)) {
       $('spStatus').className = 'ok';
-      $('spStatus').textContent = 'Diseño generado y enviado a la tienda ✔';
-      boton.textContent = 'Diseño enviado ✔';
+      $('spStatus').textContent = 'Diseño guardado y asociado a la tienda ✔';
+      boton.textContent = 'Diseño guardado ✔';
     } else {
-      $('spStatus').className = 'ok';
-      $('spStatus').textContent = 'Diseño generado correctamente. No hay una tienda conectada para recibirlo.';
-      boton.textContent = 'Diseño generado ✔';
-      alert('¡Diseño generado correctamente!');
+      $('spStatus').className = 'err';
+      $('spStatus').textContent = 'Guardado en Drive, pero Shopify no recibió la confirmación. No añadas el producto al carrito.';
+      boton.textContent = 'Guardado; falta asociar';
     }
-
-    setTimeout(() => { boton.textContent = textoOriginal; }, 2500);
   } catch (error) {
-    alert('No se pudo generar el diseño: ' + error.message);
-    boton.textContent = textoOriginal;
+    $('spStatus').className = 'err';
+    $('spStatus').textContent = error && error.message ? error.message : 'No se pudo guardar el diseño.';
+    boton.textContent = 'Error al guardar';
+    console.error('[PLAYCASE] No se pudo guardar el diseño:', error);
+    setTimeout(() => { boton.textContent = textoOriginal; }, 3000);
   } finally {
     boton.disabled = false;
   }
