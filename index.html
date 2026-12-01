@@ -722,7 +722,7 @@ $('btnConfirmar').onclick = async () => {
       : 'req_' + Date.now() + '_' + Math.random().toString(16).slice(2);
     const requestId = 'pc_' + azar;
 
-    boton.textContent = 'Guardando en Google Drive…';
+    boton.textContent = 'Guardando tu diseño…';
     $('spStatus').className = '';
     $('spStatus').textContent = 'Guardando diseño…';
 
@@ -743,7 +743,7 @@ $('btnConfirmar').onclick = async () => {
 
     if (saved.saved !== true || saved.requestId !== requestId ||
         typeof saved.designId !== 'string' || !/^[A-Za-z0-9_-]{10,200}$/.test(saved.designId)) {
-      throw new Error('Google Drive no confirmó un identificador válido.');
+      throw new Error('No se pudo confirmar el guardado. Vuelve a intentarlo.');
     }
 
     const payload = {
@@ -769,11 +769,11 @@ $('btnConfirmar').onclick = async () => {
 
     if (enviarAlPadre(payload)) {
       $('spStatus').className = 'ok';
-      $('spStatus').textContent = 'Diseño guardado y asociado a la tienda ✔';
-      boton.textContent = 'Diseño guardado ✔';
+      $('spStatus').textContent = '¡Diseño listo! Cierra esta ventana y pulsa Agregar al carrito.';
+      boton.textContent = 'Diseño listo ✔';
     } else {
       $('spStatus').className = 'err';
-      $('spStatus').textContent = 'Guardado en Drive, pero Shopify no recibió la confirmación. No añadas el producto al carrito.';
+      $('spStatus').textContent = 'Tu diseño se guardó, pero no se pudo asociar a la tienda. No añadas la funda al carrito.';
       boton.textContent = 'Guardado; falta asociar';
     }
   } catch (error) {
